@@ -200,19 +200,41 @@ export function streamWall(at: number, now: number, nudgeMs: number, lateMs: num
 export interface StreamTurn extends Turn {}
 
 /**
+ * Two positions this far apart (0–100), sent closer together than this speed
+ * allows (units a second, by when they were sent), are a jump rather than a
+ * move: a seek, a start, another script or clip, the device sent to where a
+ * script begins. No stroke goes that fast, and one read as a stroke slapped
+ * at full strength.
+ */
+export const JUMP_UNITS = 10
+export const JUMP_SPEED = 1200
+/** Nothing sent for this long (ms): what moved before isn't the stroke that comes next. */
+export const STREAM_GAP_MS = 500
+
+/** A position as taken: when it's meant to be there, and the how-manyth it came. */
+interface StreamPoint { at: number, pos: number, n: number }
+
+/**
  * Turns out of positions as they come (motion.onAxis): the same reading as
  * turningPoints over a script, but online. Each position is dated when it's
  * meant to be there. A turn is confirmed once the stroke has come back
  * `minMove` (0–100) from its extreme, and is dated at the extreme. `speed`
  * is how fast it moves right now, units a second, smoothed.
+ *
+ * A jump or a gap starts the reading again from where it lands: the next
+ * turn counts its stroke from there, at the speed it really goes.
  */
 export class StreamTurns {
   private dir = 0
-  private cand: { at: number, pos: number } | null = null
-  private last: { at: number, pos: number } | null = null
-  private lo: { at: number, pos: number } | null = null
-  private hi: { at: number, pos: number } | null = null
-  private prev: { at: number, pos: number } | null = null
+  private cand: StreamPoint | null = null
+  private last: StreamPoint | null = null
+  private lo: StreamPoint | null = null
+  private hi: StreamPoint | null = null
+  private prev: StreamPoint | null = null
+  /** When the last position was sent, wall ms. */
+  private sentAt = 0
+  /** Positions taken so far, to tell which came first: a move to be made in 33 ms (a seek's) is dated after the positions sent just after it. */
+  private count = 0
   /** Units a second, smoothed. */
   speed = 0
   /** 0–100, as last read. */
@@ -226,25 +248,45 @@ export class StreamTurns {
     this.speed = 0
   }
 
-  /** A position (0–100), meant to be there at wall ms `at`. A turn, if this one confirms one. */
-  push(pos: number, at: number): StreamTurn | null {
+  /**
+   * Reads turns afresh from the last position, as if the stroke started
+   * there: nothing before it counts toward the next turn. The speed stays.
+   */
+  restart(): void {
+    this.dir = 0
+    this.cand = this.last = null
+    this.lo = this.hi = this.prev
+  }
+
+  /**
+   * A position (0–100), meant to be there at wall ms `at`, sent at wall ms
+   * `now`. A turn, if this one confirms one.
+   */
+  push(pos: number, at: number, now = at): StreamTurn | null {
     if (!Number.isFinite(pos) || !Number.isFinite(at))
       return null
     this.pos = pos
-    const p = { at, pos }
-    if (this.prev) {
-      const dt = at - this.prev.at
-      // A gap (a stall, a hidden window) is no speed at all.
-      if (dt > 0 && dt < 500) {
-        const inst = (Math.abs(pos - this.prev.pos) / dt) * 1000
-        this.speed += (inst - this.speed) * (1 - Math.exp(-dt / this.smoothMs))
-      }
-      else if (dt >= 500) {
+    const p = { at, pos, n: this.count++ }
+    const before = this.prev
+    const sentGap = now - this.sentAt
+    this.prev = p
+    this.sentAt = now
+    if (before) {
+      const dt = at - before.at
+      const step = Math.abs(pos - before.pos)
+      const jump = step >= JUMP_UNITS && step * 1000 > JUMP_SPEED * Math.max(0, sentGap)
+      const gap = sentGap >= STREAM_GAP_MS
+      // A gap (a stall, a hidden window) is no speed at all, and a jump is none either.
+      if (gap || dt >= 500)
         this.speed = 0
+      else if (dt > 0 && !jump)
+        this.speed += ((step / dt) * 1000 - this.speed) * (1 - Math.exp(-dt / this.smoothMs))
+      if (jump || gap) {
+        this.restart()
+        return null
       }
     }
-    this.prev = p
-    const turn = (q: { at: number, pos: number }, kind: Turn['kind']): StreamTurn => {
+    const turn = (q: StreamPoint, kind: Turn['kind']): StreamTurn => {
       const prev = this.last
       const amp = prev ? Math.abs(q.pos - prev.pos) : 0
       const dt = prev ? q.at - prev.at : 0
@@ -258,7 +300,8 @@ export class StreamTurns {
         this.hi = p
       if (this.hi.pos - this.lo.pos < this.minMove)
         return null
-      if (this.lo.at <= this.hi.at) {
+      // Whichever extreme came first is where the stroke started.
+      if (this.lo.n <= this.hi.n) {
         this.dir = 1
         this.cand = this.hi
         this.last = this.lo

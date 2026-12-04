@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { StreamTurns } from '../src/follow.ts'
+import { strokeStrength } from '../src/levels.ts'
 import { cleanActions, positionAt, turningPoints } from '../src/turns.ts'
 
 const kinds = (s: { kind: string, at: number }[]) => s.map(t => `${t.kind[0]}${t.at}`).join(' ')
@@ -66,6 +67,35 @@ describe('turns in a stream of positions', () => {
     // Found within a frame of when the device is meant to be there, so it can play then.
     assert.ok(ahead.every(ms => ms > -16), `ahead by ${ahead.join(', ')} ms`)
   })
+
+  for (const how of ['generated', 'script'] as const) {
+    it(`reads a jump in what is sent (a seek, a start, another clip) as no stroke at all: ${how}`, () => {
+      // Slow strokes, one a second, 15–85; at 2600 it jumps half a stroke on,
+      // from near the top on its way down to just past the bottom. The
+      // generator sends each position 40 ms ahead; a script sends where it is
+      // now, and the jump as a move to be made in 33 ms (playhound's hold).
+      const s = new StreamTurns(4)
+      const p = (t: number) => 50 - 35 * Math.cos((2 * Math.PI * t) / 1000)
+      const bottoms: { at: number, k: number }[] = []
+      for (let t = 0; t <= 4600; t += 16) {
+        const jumped = t >= 2608
+        const inMs = how === 'generated' ? 40 : t === 2608 ? 33 : 0
+        const turn = s.push(p(jumped ? t + 500 : t), t + inMs, t)
+        if (turn?.kind === 'bottom')
+          bottoms.push({ at: turn.at, k: strokeStrength(turn.speed, turn.amp) })
+      }
+      const before = bottoms.filter(b => b.at < 2600)
+      const after = bottoms.filter(b => b.at >= 2600)
+      assert.ok(before.length >= 2 && after.length >= 1, `bottoms ${JSON.stringify(bottoms)}`)
+      const usual = Math.max(...before.map(b => b.k))
+      // Where it landed is no bottom of its own: it never went down there.
+      assert.ok(after.every(b => b.at > 2700), `a slap where it landed: ${JSON.stringify(after)}`)
+      // The strokes after it sound as the strokes do.
+      for (const b of after)
+        assert.ok(Math.abs(b.k - usual) < 0.05, `${b.k.toFixed(2)} after the jump, ${usual.toFixed(2)} before`)
+      assert.ok(s.speed < 400, `speed ${s.speed}`)
+    })
+  }
 
   it('stays quiet for a still or shaky stroke', () => {
     const s = new StreamTurns(4)

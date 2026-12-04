@@ -228,6 +228,10 @@ export default function activate(ctx: PluginContext) {
   let lastMotion = performance.now()
 
   function setMode(m: Mode) {
+    // Starting to follow the stroke as sent: what it did before (a script, a
+    // pause, something else) is no stroke of this, so turns are read afresh.
+    if (m !== mode && (m === 'stroke' || m === 'motion'))
+      stream.restart()
     mode = m
     if (m === shown)
       return
@@ -270,14 +274,20 @@ export default function activate(ctx: PluginContext) {
       return
     const now = performance.now()
     axisAt = now
-    const turn = stream.push(pos * 100, now + (inMs > 0 ? inMs : 0))
+    const turn = stream.push(pos * 100, now + (inMs > 0 ? inMs : 0), now)
     if (turn)
       turned(turn, now)
   }
 
-  /** A turn off the stream: played when following the stroke as sent; the generator's tops too (its bottoms come from its phase). */
+  /**
+   * A turn off the stream: played when following the stroke as sent; the
+   * generator's tops too (its bottoms come from its phase). Never while a
+   * script plays, whatever the last look said: its turns come from the script.
+   */
   function turned(turn: StreamTurn, now: number) {
     if (!following || !engine.running || !(mode === 'stroke' || (mode === 'motion' && turn.kind === 'top')))
+      return
+    if (player.playing && turns.length >= 2)
       return
     const wall = streamWall(turn.at, now, cfg.nudgeMs, lateMs)
     play(turn.kind, strokeStrength(turn.speed, turn.amp) * knob(), turn.amp, engine.when(wall), wall)
@@ -464,26 +474,34 @@ export default function activate(ctx: PluginContext) {
       form()
     if (cfg.volume !== was.volume)
       engine.setVolume(cfg.volume)
+    if (cfg.enabled !== was.enabled)
+      registerToggle()
   })
   engine.setVolume(cfg.volume)
   // Read the set's sounds while nothing is going on, so the first stroke doesn't wait for them.
   const early = setTimeout(() => void load(cfg.set), 400)
 
-  ctx.commands.register({
-    id: 'toggle',
-    title: 'Stroke sounds on or off',
-    hint: 'Wet slaps in time with the stroke',
-    icon: ICON,
-    kbd: TOGGLE_KEYS,
-    run() {
-      const on = !cfg.enabled
-      ctx.settings.set('enabled', on)
-      cfg = { ...cfg, enabled: on }
-      if (on)
-        engine.wake()
-      ctx.ui.toast(on ? 'Stroke sounds on' : 'Stroke sounds off')
-    },
-  })
+  /** Again on every change, so a button for it on the player (playhound 2.3.4) shows whether it's on. */
+  function registerToggle() {
+    ctx.commands.register({
+      id: 'toggle',
+      title: 'Stroke sounds on or off',
+      hint: 'Wet slaps in time with the stroke',
+      icon: ICON,
+      kbd: TOGGLE_KEYS,
+      pressed: cfg.enabled,
+      run() {
+        const on = !cfg.enabled
+        ctx.settings.set('enabled', on)
+        cfg = { ...cfg, enabled: on }
+        if (on)
+          engine.wake()
+        registerToggle()
+        ctx.ui.toast(on ? 'Stroke sounds on' : 'Stroke sounds off')
+      },
+    })
+  }
+  registerToggle()
 
   ctx.safety.onPanic(() => engine.hush())
 

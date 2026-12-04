@@ -364,6 +364,13 @@ export interface CommandDef {
    * when none is free is that logged.
    */
   kbd?: string | string[]
+  /**
+   * For an on/off command (API 11): whether it is on now. The user can put a
+   * command on the player as a button (Settings → Player controls), and this
+   * lights it up. Register the command again with the new value when it
+   * changes. Leave it out for a command that just does something.
+   */
+  pressed?: boolean
   run: () => void | Promise<void>
 }
 

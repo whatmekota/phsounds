@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+- **No more stray full-volume slap when playback jumps.** Picking another video while one plays, a seek, a switch to another clip or script, or the device being sent to where a script starts could be heard as one very fast, deep stroke. A jump makes no slap now, and the strokes after it sound as they really go.
+- **A button on the player**: with playhound 2.3.4 you can put **Stroke sounds on or off** on the bottom bar or the phone's strip over the video (Settings → Player controls), and it lights up while they're on.
+
+## 0.2.1
+
+- **Least time between slaps** (Settings → Timing): a stroke that ends sooner than this after the last slap makes none, so a script that vibrates or bounces stops rattling like a machine gun. 100 ms unless you change it; 0 slaps on every stroke.
+
 ## 0.2.0
 
 For playhound 2.2.8 and newer (plugin API 7). The first release, in the plugin store under For fun.
