@@ -5,6 +5,7 @@ import type { Config } from './settings'
 import type { Action, Turn } from './turns'
 import type { PlayerSnapshot, PluginContext, PluginStatus, ScriptSnapshot } from './types'
 import { earn, Tally } from './achievements'
+import { TwoStep } from './confirm'
 import { demoScript } from './demo'
 import { Engine } from './engine'
 import { bottomSpeed, PhaseFollower, ScriptFollower, scriptAt, StreamTurns, streamWall, wallAt } from './follow'
@@ -29,6 +30,8 @@ import { cleanActions, speedAt, turningPoints } from './turns'
  *
  * A timer looks every 15 ms at what moves, and schedules on the audio
  * clock whatever is due before the next look, plus the speakers' delay.
+ * It runs only while the sounds are switched on; switching them on looks
+ * at once, then every 15 ms as before.
  * The stroke as it's sent comes in by itself (motion.onAxis), and a turn
  * found in it is set up at once.
  */
@@ -37,6 +40,8 @@ import { cleanActions, speedAt, turningPoints } from './turns'
 const TICK_MS = 15
 /** Nothing has moved for this long (ms): the audio clock is stopped until something does. */
 const SLEEP_AFTER_MS = 60_000
+/** Switched off, the audio clock stops this long (ms) after the last sound or movement. */
+const OFF_SLEEP_AFTER_MS = 3000
 /** A pause in the movement longer than this (ms) and the wet loop starts again from another one. */
 const NEW_LOOP_AFTER_MS = 1500
 /** No position sent for this long (ms): the stroke is still. Positions come every frame while it moves. */
@@ -298,7 +303,7 @@ export default function activate(ctx: PluginContext) {
     if (!cfg.enabled) {
       letGo()
       setMode('off')
-      if (engine.running && now - lastMotion > 3000)
+      if (engine.running && now - lastMotion > OFF_SLEEP_AFTER_MS)
         engine.sleep()
       return
     }
@@ -416,6 +421,9 @@ export default function activate(ctx: PluginContext) {
     if (loopNow)
       engine.wetLoop(engine.when(start + end), loopNow, 0, 1)
     lastMotion = performance.now() + end
+    // Switched off, no timer runs to stop the audio clock after this.
+    if (!cfg.enabled)
+      sleepWhenOff()
     const name = SHIPPED.find(s => s.id === cfg.set)?.name
     return `${cfg.own && own.buffers('slap').length ? 'Your slaps' : name ?? 'The sounds'}, for ${(end / 1000).toFixed(0)} seconds.`
   }
@@ -432,8 +440,15 @@ export default function activate(ctx: PluginContext) {
       return said
     }
   }
+  /** A Remove button: the first press asks, a second one (not a double click's) removes. */
+  const sure = new TwoStep()
   function clear(slot: 'slap' | 'wet' | 'moan', what: string) {
     return async () => {
+      const has = own.of(slot).length
+      if (!has)
+        return undefined
+      if (sure.press(slot, performance.now()) !== 'go')
+        return `Press Remove again to remove your ${what} (${has} ${has === 1 ? 'file' : 'files'}). They can't be brought back.`
       const n = await own.clear(slot)
       return n ? `Removed ${n} ${what}.` : undefined
     }
@@ -476,6 +491,7 @@ export default function activate(ctx: PluginContext) {
       engine.setVolume(cfg.volume)
     if (cfg.enabled !== was.enabled)
       registerToggle()
+    runTimer()
   })
   engine.setVolume(cfg.volume)
   // Read the set's sounds while nothing is going on, so the first stroke doesn't wait for them.
@@ -496,6 +512,7 @@ export default function activate(ctx: PluginContext) {
         cfg = { ...cfg, enabled: on }
         if (on)
           engine.wake()
+        runTimer()
         registerToggle()
         ctx.ui.toast(on ? 'Stroke sounds on' : 'Stroke sounds off')
       },
@@ -506,17 +523,54 @@ export default function activate(ctx: PluginContext) {
   ctx.safety.onPanic(() => engine.hush())
 
   const stopAxis = ctx.motion.onAxis(onAxis)
-  const timer = setInterval(() => {
+  function look() {
     try {
       tick()
     }
     catch (err) {
       ctx.log('tick failed:', err)
     }
-  }, TICK_MS)
+  }
+  let timer: ReturnType<typeof setInterval> | undefined
+  let offTimer: ReturnType<typeof setTimeout> | undefined
+  /** Switched off with the audio clock still going (a sound ringing out, Hear them): it is stopped once that's over. */
+  function sleepWhenOff() {
+    clearTimeout(offTimer)
+    offTimer = setTimeout(() => {
+      if (cfg.enabled || !engine.running)
+        return
+      if (performance.now() - lastMotion > OFF_SLEEP_AFTER_MS)
+        engine.sleep()
+      else
+        sleepWhenOff()
+    }, Math.max(100, OFF_SLEEP_AFTER_MS - (performance.now() - lastMotion) + 50))
+  }
+  /**
+   * The timer runs only while the sounds are on. Switched on, it looks at
+   * once and then every TICK_MS, so the first stroke is caught as it always
+   * was; switched off, one last look lets go of what it followed.
+   */
+  function runTimer() {
+    if (cfg.enabled) {
+      if (timer !== undefined)
+        return
+      clearTimeout(offTimer)
+      look()
+      timer = setInterval(look, TICK_MS)
+      return
+    }
+    if (timer === undefined && mode === 'off')
+      return
+    clearInterval(timer)
+    timer = undefined
+    look()
+    sleepWhenOff()
+  }
+  runTimer()
 
   return () => {
     clearInterval(timer)
+    clearTimeout(offTimer)
     clearTimeout(early)
     stopAxis()
     tally.report()

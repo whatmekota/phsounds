@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- **Removing your own sounds takes a second press.** "Remove" under your slaps, wet loops or moans now says how many files go and waits for you to press it again; a double click doesn't count as the second press. They used to be gone on the first click.
+- **Nothing runs while the sounds are switched off.** The plugin used to look for a stroke 66 times a second even when off. Switching the sounds on looks at once, so the first stroke sounds as before.
+
 ## 0.2.2
 
 - **No more stray full-volume slap when playback jumps.** Picking another video while one plays, a seek, a switch to another clip or script, or the device being sent to where a script starts could be heard as one very fast, deep stroke. A jump makes no slap now, and the strokes after it sound as they really go.
